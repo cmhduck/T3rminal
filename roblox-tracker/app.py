@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Stud Ledger: tracks your Roblox games' stats and the money they make.
 
-Run `python3 app.py`, or `python3 app.py --demo` to look around with sample data.
+Run `python3 app.py`. Add --phone to open it on your phone too, or --demo to look
+around with sample data.
 """
 import argparse
+import hmac
 import json
 import math
 import os
 import re
+import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -26,9 +30,12 @@ WEB = Path(__file__).resolve().parent / "web"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"),
-         "/rubik.woff2": ("rubik.woff2", "font/woff2")}
+         "/rubik.woff2": ("rubik.woff2", "font/woff2"),
+         "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+         "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+         **{"/icon-%d.png" % n: ("icon-%d.png" % n, "image/png") for n in (180, 192, 512)}}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
-       "connect-src 'self'; img-src 'self' https://*.rbxcdn.com data:; "
+       "connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' https://*.rbxcdn.com data:; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
@@ -46,9 +53,42 @@ def number(v, what, whole=False):
     return round(n) if whole else n
 
 
+class Lock:
+    """Passcode sign-in, used when other devices can reach the app."""
+    TRIES, WAIT = 5, 60
+
+    def __init__(self, db, renew=False):
+        self.db, self.fails, self.until, self.mutex = db, 0, 0, threading.Lock()
+        if renew or not db.get("passcode"):
+            db.set("passcode", "%08d" % secrets.randbelow(10 ** 8))
+            db.set("session", secrets.token_urlsafe(32))    # signs every device out
+        self.passcode, self.session = db.get("passcode"), db.get("session")
+
+    def sign_in(self, text):
+        """Returns the session token. Five misses in a row mean a minute's wait."""
+        with self.mutex:
+            if time.monotonic() < self.until:
+                raise Bad("Too many tries. Wait a minute, then try again.")
+            given = re.sub(r"\D", "", str(text))
+            if not hmac.compare_digest(given.encode(), self.passcode.encode()):
+                self.fails += 1
+                if self.fails >= self.TRIES:
+                    self.fails, self.until = 0, time.monotonic() + self.WAIT
+                raise Bad("That passcode isn't right.")
+            self.fails = 0
+            return self.session
+
+    def allows(self, cookies):
+        for c in (cookies or "").split(";"):
+            name, _, value = c.strip().partition("=")
+            if name == "stud_session" and hmac.compare_digest(value.encode(), self.session.encode()):
+                return True
+        return False
+
+
 class App:
-    def __init__(self, db, is_demo=False):
-        self.db, self.demo = db, is_demo
+    def __init__(self, db, is_demo=False, lock=None):
+        self.db, self.demo, self.lock = db, is_demo, lock
         self.sync = Syncer(db, enabled=not is_demo)
 
     def status(self):
@@ -72,7 +112,9 @@ class App:
 
     def post(self, path, b):
         now = int(time.time())
-        if path == "/api/refresh":
+        if path == "/api/login" and self.lock:
+            self.lock.sign_in(b.get("passcode", ""))
+        elif path == "/api/refresh":
             self.sync.refresh()
         elif path == "/api/lookup":
             self._live_only()
@@ -159,10 +201,17 @@ def handler(app, port):
     hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 30
+
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json"):
+        def _known_host(self):
+            # With a passcode any address is fine: the cookie only goes to the address
+            # that set it. Without one, accept only our own (stops DNS rebinding).
+            return bool(app.lock) or self.headers.get("Host") in hosts
+
+        def _send(self, code, body, ctype="application/json", cookie=None):
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode()
             self.send_response(code)
@@ -170,16 +219,24 @@ def handler(app, port):
                          ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
                          ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")):
                 self.send_header(k, v)
+            if cookie:
+                https = self.headers.get("X-Forwarded-Proto") == "https"
+                self.send_header("Set-Cookie", "stud_session=%s; Path=/; Max-Age=31536000; HttpOnly; "
+                                               "SameSite=Strict%s" % (cookie, "; Secure" if https else ""))
             self.end_headers()
             self.wfile.write(body)
 
         def _run(self, fn):
-            # Other websites must not be able to read or change this data, so accept
-            # only our own address (stops DNS rebinding) and our own page's requests.
-            origin = self.headers.get("Origin")
-            if self.headers.get("Host") not in hosts or (
-                    origin and origin.split("://")[-1] not in hosts):
+            # Other websites must not be able to read or change this data.
+            origin, host = self.headers.get("Origin"), self.headers.get("Host")
+            # A proxy such as Tailscale may pass the public address separately. Another
+            # site can't fake that header without a preflight, which we never approve.
+            ours = {host, self.headers.get("X-Forwarded-Host")} if app.lock else hosts
+            if not self._known_host() or (origin and origin.split("://")[-1] not in ours):
                 return self._send(403, {"error": "Open this app at http://localhost:%d" % port})
+            signing_in = self.command == "POST" and self.path == "/api/login"
+            if app.lock and not signing_in and not app.lock.allows(self.headers.get("Cookie")):
+                return self._send(401, {"error": "Enter your passcode to continue."})
             try:
                 out = fn()
             except (Bad, roblox.RobloxError) as e:
@@ -190,11 +247,11 @@ def handler(app, port):
                                                  "window has the details."})
             if out is None:
                 return self._send(404, {"error": "Not found."})
-            self._send(200, out)
+            self._send(200, out, cookie=app.lock.session if app.lock and signing_in else None)
 
         def do_GET(self):
             u = urlsplit(self.path)
-            if u.path in FILES and self.headers.get("Host") in hosts:
+            if u.path in FILES and self._known_host():
                 name, ctype = FILES[u.path]
                 return self._send(200, (WEB / name).read_bytes(), ctype)
             self._run(lambda: app.get(u.path, parse_qs(u.query)))
@@ -221,10 +278,24 @@ def handler(app, port):
     return Handler
 
 
+def network_address():
+    """This computer's address on the local network. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+        except OSError:
+            return None
+
+
 def main():
     p = argparse.ArgumentParser(description="Track your Roblox games' stats and earnings.")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--demo", action="store_true", help="explore with made-up sample data")
+    p.add_argument("--phone", action="store_true",
+                   help="let your phone open the app over Wi-Fi, protected by a passcode")
+    p.add_argument("--new-passcode", action="store_true",
+                   help="with --phone: change the passcode and sign out every device")
     p.add_argument("--no-browser", action="store_true", help="don't open the page automatically")
     a = p.parse_args()
 
@@ -239,15 +310,22 @@ def main():
     os.chmod(folder / "ledger.db", 0o600)
     if a.demo:
         demo.fill(db)
-    app = App(db, a.demo)
+    lock = Lock(db, a.new_passcode) if a.phone or a.new_passcode else None
+    app = App(db, a.demo, lock)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", a.port), handler(app, a.port))
+        server = ThreadingHTTPServer(("0.0.0.0" if lock else "127.0.0.1", a.port), handler(app, a.port))
     except OSError:
         sys.exit("Port %d is in use. The app may already be running at http://localhost:%d. "
                  "Otherwise, try --port %d." % (a.port, a.port, a.port + 1))
     app.sync.start()
     url = "http://localhost:%d" % a.port
-    print("Stud Ledger is running at %s\nYour data is saved in %s\nPress Ctrl+C to stop." % (url, folder))
+    print("Stud Ledger is running at %s\nYour data is saved in %s" % (url, folder))
+    if lock:
+        ip = network_address()
+        print("\nOn your phone, on the same Wi-Fi, open %s\nPasscode: %s %s\n" % (
+            "http://%s:%d" % (ip, a.port) if ip else "this computer's network address, port %d" % a.port,
+            lock.passcode[:4], lock.passcode[4:]))
+    print("Press Ctrl+C to stop.", flush=True)
     if not a.no_browser:
         threading.Timer(0.5, webbrowser.open, (url,)).start()
     try:

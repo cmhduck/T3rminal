@@ -21,6 +21,23 @@ On Windows, use `py app.py`. To look around with made-up data first, add `--demo
 
 For group games, create the key with an account whose group role can see the game's analytics.
 
+## Use it on your iPhone
+
+Stud Ledger is a web app you can add to your home screen. It then opens full screen, like any other app. Your computer has to stay on and running it, because Roblox doesn't let a web page load this data by itself.
+
+1. On your computer, start it with `python3 app.py --phone`. It prints an address and a passcode. If your computer asks whether to allow incoming connections, allow them.
+2. With your iPhone on the same Wi-Fi, open that address in Safari.
+3. Tap **Share**, then **Add to Home Screen**.
+4. Open it from the home screen and enter the passcode. You only do this once.
+
+To change the passcode and sign out every device, such as after losing a phone, run `python3 app.py --phone --new-passcode`.
+
+If the icon stops working after a while, your computer's address has probably changed. Reserve the address in your router's settings, or add the new one to your home screen.
+
+Over Wi-Fi the connection isn't encrypted, so only use `--phone` on a network you trust.
+
+**Away from home:** install [Tailscale](https://tailscale.com/download) (free for personal use) on your computer and iPhone and sign in to both with the same account. Keep Stud Ledger running with `--phone`, run `tailscale serve --bg 8787` on the computer, and use the `https://` address it prints in steps 2 to 4. This connection is encrypted, and the app can show the last saved numbers when it's offline.
+
 ## How the money is worked out
 
 - **Earned** is the revenue Roblox reports for each game, times the dollars-per-Robux rate in Settings. It's an estimate: Roblox can hold or cancel some earnings, and each payout uses the rate that applied when the Robux were earned.
@@ -30,7 +47,7 @@ For group games, create the key with an account whose group role can see the gam
 
 ## Your data
 
-Everything is saved in a `.stud-ledger` folder in your home folder, outside this project. That includes your API key, unencrypted, so don't share the folder. The app only accepts connections from your own computer and only talks to Roblox.
+Everything is saved in a `.stud-ledger` folder in your home folder, outside this project. That includes your API key, unencrypted, so don't share the folder. The app only accepts connections from your own computer unless you start it with `--phone`, and it only talks to Roblox.
 
 Live player counts are recorded every 10 minutes, but only while the app is running.
 

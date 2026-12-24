@@ -213,6 +213,36 @@ class WebTest(Base):
         self.assertEqual(self.call("POST", "/api/refresh", {}, Content_Type="text/plain")[0], 400)
         self.assertEqual(self.call("GET", "/../app.py")[0], 404)
 
+    def test_passcode_guards_everything_but_the_page_itself(self):
+        self.app.lock = webapp.Lock(self.db)
+        phone = {"Host": "192.168.1.20:8787"}
+        self.assertEqual(self.call("GET", "/", **phone)[0], 200)
+        for method, path in (("GET", "/api/overview"), ("GET", "/api/status"), ("DELETE", "/api/key"),
+                             ("POST", "/api/refresh"), ("POST", "/api/settings"), ("GET", "/api/login")):
+            self.assertEqual(self.call(method, path, {}, **phone)[0], 401, path)
+        self.assertEqual(self.call("GET", "/api/status", Cookie="stud_session=guess", **phone)[0], 401)
+        good = "stud_session=" + self.app.lock.session
+        self.assertEqual(self.call("GET", "/api/status", Cookie=good, **phone)[0], 200)
+        self.assertEqual(self.call("POST", "/api/refresh", {}, Cookie=good,
+                                   Origin="http://evil.example", **phone)[0], 403)
+        self.assertEqual(self.call("POST", "/api/refresh", {}, Cookie=good, Origin="https://pc.example",
+                                   X_Forwarded_Host="pc.example", **phone)[0], 200)
+        webapp.Lock(self.db, renew=True)
+        self.app.lock = webapp.Lock(self.db)
+        self.assertEqual(self.call("GET", "/api/status", Cookie=good, **phone)[0], 401)
+
+    def test_passcode_sign_in_and_lockout(self):
+        lock = self.app.lock = webapp.Lock(self.db)
+        spaced = lock.passcode[:4] + " " + lock.passcode[4:]
+        code, text = self.call("POST", "/api/login", {"passcode": spaced})
+        self.assertEqual(code, 200)
+        self.assertNotIn(lock.session, text)        # only ever in the HttpOnly cookie
+        for _ in range(5):
+            self.assertIn("isn't right", self.call("POST", "/api/login", {"passcode": "x"})[1])
+        self.assertIn("Too many", self.call("POST", "/api/login", {"passcode": spaced})[1])
+        lock.until = 0
+        self.assertEqual(self.call("POST", "/api/login", {"passcode": spaced})[0], 200)
+
     def test_entry_validation(self):
         good = {"kind": "cost", "day": ago(0), "usd": "12.50"}
         self.assertEqual(self.call("POST", "/api/ledger", good)[0], 200)

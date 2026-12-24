@@ -5,7 +5,7 @@ const RANGES = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"]
 // Opens Roblox's key form with read-only analytics already ticked.
 const KEY_LINK = "https://create.roblox.com/dashboard/credentials?" +
   new URLSearchParams({ prefill: "1", scope: "universe.analytics:*:read" });
-let days = 30, status = {}, view = null, studsShown = false;
+let days = 30, status = {}, view = null, studsShown = false, saved = false;
 try { const d = localStorage.getItem("days"); if (d !== null && RANGES.some((r) => r[0] === +d)) days = +d; } catch {}
 
 // ---------- helpers ----------
@@ -48,12 +48,15 @@ async function api(method, path, body) {
     r = await fetch("/api/" + path, { method, headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body) });
   } catch {
-    throw new Error("The app isn't running. Start it again in your terminal, then reload this page.");
+    throw new Error("Can't reach Stud Ledger. Check that it's running on your computer and that this device is on the same network.");
   }
+  if (r.status === 401) { signIn(); throw new SignedOut(); }
+  if (method === "GET") saved = r.headers.has("X-Saved-Copy");
   const d = await r.json();
   if (!r.ok) throw new Error(d.error);
   return d;
 }
+class SignedOut extends Error { constructor() { super("Enter your passcode to continue."); } }
 let toastTimer;
 function toast(text) {
   $("toast").textContent = text; $("toast").hidden = false;
@@ -216,11 +219,18 @@ const ranges = () => h("fieldset.ranges", { "aria-label": "Date range" }, RANGES
   } }, t)));
 const notice = (text, label, fn) => h(".notice", {}, h("p", {}, text), label && h("button", { type: "button", onclick: fn }, label));
 
+const hinted = () => { try { return localStorage.getItem("hinted"); } catch { return true; } };
 function notices() {
   const out = [];
   if (status.demo) out.push(notice("You're looking at made-up sample data. Restart the app without --demo to track your own games."));
+  if (saved) out.push(notice("You're offline. These are the last numbers saved on this device.", "Try again", () => load()));
+  const ios = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone;
+  if (ios && !hinted()) out.push(notice("Put this on your home screen: tap Share, then Add to Home Screen.", "Got it", () => {
+    try { localStorage.setItem("hinted", "1"); } catch {}
+    load();
+  }));
   for (const e of status.errors || []) out.push(notice(e, "Open settings", settings));
-  return out;
+  return out.length ? [h("div.stack", {}, out)] : [];
 }
 
 // ---------- overview ----------
@@ -305,6 +315,26 @@ function setup() {
     h("div.stack", {}, h("h1", {}, "Which games are yours?"),
       h("p.muted", {}, "Paste a game or group link, or type your Roblox username to find your public games.")),
     h("form", { onsubmit: (e) => { e.preventDefault(); addGames(input.value); } }, input, h("button.primary", {}, "Find games")));
+}
+
+function signIn() {
+  if (main.querySelector(".signin")) return;
+  if (dialog.open) dialog.close();
+  clearTimeout(pollTimer);
+  $("refresh").hidden = $("open-settings").hidden = true; $("sync").textContent = "";
+  const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "off", "aria-label": "Passcode", required: true });
+  const err = h("p", { role: "alert", hidden: true }), btn = h("button.primary", {}, "Sign in");
+  main.replaceChildren(h("section.plate.setup.signin", {},
+    h("div.stack", {}, h("h1", {}, "Enter your passcode"), h("p.muted", {}, "It's shown on the computer running Stud Ledger, in the window where you started it.")),
+    h("form", { onsubmit: async (e) => {
+      e.preventDefault(); btn.disabled = true; err.hidden = true;
+      try {
+        await api("POST", "login", { passcode: code.value });
+        $("refresh").hidden = $("open-settings").hidden = false;
+        await load(); poll();
+      } catch (x) { err.textContent = x.message; err.hidden = false; }
+      btn.disabled = false;
+    } }, code, btn), err));
 }
 
 // ---------- one game ----------
@@ -452,19 +482,19 @@ async function load(jump) {
     showStatus();
     if (status.busy) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 2000); }
   } catch (e) {
-    if (mine !== turn) return;
+    if (mine !== turn || e instanceof SignedOut) return;
     main.replaceChildren(notice(e.message, "Try again", () => load()));
   } finally { if (mine === turn) main.classList.remove("loading"); }
 }
 async function poll() {
   clearTimeout(pollTimer);
   try {
-    const was = status, now = await api("GET", "status");
+    const was = status, wasSaved = saved, now = await api("GET", "status");
     status = now; showStatus();
-    const fresh = now.last_snapshot !== was.last_snapshot || (was.busy && !now.busy) || String(now.errors) !== String(was.errors);
+    const fresh = saved !== wasSaved || now.last_snapshot !== was.last_snapshot || (was.busy && !now.busy) || String(now.errors) !== String(was.errors);
     // Don't redraw under someone reading a table or filling in a form.
     if (fresh && !dialog.open && !main.querySelector("details[open]")) await load();
-  } catch {}
+  } catch (e) { if (e instanceof SignedOut) return; }
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, status.busy ? 2000 : 20000);
 }
@@ -475,4 +505,7 @@ $("refresh").addEventListener("click", attempt(async () => {
 $("open-settings").addEventListener("click", attempt(settings));
 dialog.addEventListener("click", (e) => { if (e.target === dialog && !dialog.querySelector("form")) close(); });
 addEventListener("hashchange", () => load(true));
-load().then(poll);
+// Phones pause apps in the background, so catch up as soon as this one is back on screen.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !main.querySelector(".signin")) poll(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+load().then(() => { if (!main.querySelector(".signin")) poll(); });
