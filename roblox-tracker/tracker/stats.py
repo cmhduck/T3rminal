@@ -83,6 +83,13 @@ def _stat(series, start, end, how="sum"):
     return {"value": v, "change": _change(series, start, how)}
 
 
+def _before(series, start, end):
+    """The equally long stretch before `start`, or None if there's nothing in it."""
+    n = (end - start).days + 1
+    pts = _points(series, start - timedelta(days=n), start - timedelta(days=1))
+    return pts if any(v is not None for _, v in pts) else None
+
+
 def _points(series, start, end):
     return [[d, series.get(d)] for d in _days(start, end)]
 
@@ -164,7 +171,7 @@ def overview(db, days):
         "start": start.isoformat(), "end": end.isoformat(), "rate": _rate(db),
         "robux": _stat(earned, start, end), "dau": _stat(players, start, end, "avg"),
         "playing": sum(playing) if playing else None, "visits": sum(visits) if visits else None,
-        "revenue_days": _points(earned, start, end), "dau_days": _points(players, start, end),
+        "revenue_days": _points(earned, start, end), "revenue_before": _before(earned, start, end),
         "games": out, "money": money(db, earned),
     }
 
@@ -195,7 +202,8 @@ def game(db, uid, days):
         "id": uid, "name": g["name"], "creator": g["creator"], "icon": g["icon"],
         "place_id": g["place_id"], "created": g["created"], "rate": _rate(db),
         "start": start.isoformat(), "end": end.isoformat(),
-        "stats": stats, "series": series, "sources": sources,
+        "stats": stats, "series": series, "robux_before": _before(mine, start, end),
+        "sources": sources,
         "live": [[s["ts"], s["playing"]] for s in snaps[::step]],
         "errors": [e["error"] for e in errors], **_live(_latest(db).get(uid)),
     }

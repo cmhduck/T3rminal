@@ -1,7 +1,7 @@
 // Always asks the network first. The saved copy is only for when there's no connection.
 // Browsers run this on https or localhost only.
-const CACHE = "stud-ledger-1";
-const SHELL = ["/", "/app.js", "/style.css", "/rubik.woff2", "/manifest.webmanifest", "/icon-180.png"];
+const CACHE = "stud-ledger-2";
+const SHELL = ["/", "/app.js", "/style.css", "/outfit.woff2", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png"];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

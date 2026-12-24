@@ -30,7 +30,7 @@ WEB = Path(__file__).resolve().parent / "web"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"),
-         "/rubik.woff2": ("rubik.woff2", "font/woff2"),
+         "/outfit.woff2": ("outfit.woff2", "font/woff2"),
          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
          "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
          **{"/icon-%d.png" % n: ("icon-%d.png" % n, "image/png") for n in (180, 192, 512)}}
